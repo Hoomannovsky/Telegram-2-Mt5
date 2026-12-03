@@ -12,6 +12,7 @@ from qasync import asyncSlot
 
 from ..bridge import bridge_for
 from ..config import APP_NAME, APP_VERSION, AppConfig
+from ..terminals import find_terminals
 from ..models import IncomingMessage
 from ..router import LogEntry, Router
 from ..store import SignalStore
@@ -105,6 +106,11 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._poll_terminals)
         self.timer.start(1000)
         self._refresh_table()
+        self._warned_dirs: set[str] = set()
+        self.scan_timer = QTimer(self)
+        self.scan_timer.timeout.connect(self._check_unassigned_eas)
+        self.scan_timer.start(20000)
+        QTimer.singleShot(3000, self._check_unassigned_eas)
         self.log("muted", f"{APP_NAME} {APP_VERSION} started.")
 
     # ------------------------------------------------------------------
@@ -172,6 +178,21 @@ class MainWindow(QMainWindow):
                 titles = ", ".join(self.config.channel_title(c) for c in t.channels)
                 self.log("muted", f"{t.name}: copying {titles}")
 
+    def _check_unassigned_eas(self) -> None:
+        """The EA is running in a terminal that has no channels assigned: tell the user."""
+        configured = {t.data_dir for t in self.config.terminals if t.channels}
+        try:
+            terms = find_terminals()
+        except OSError:
+            return
+        for term in terms:
+            if term.data_dir in configured or term.data_dir in self._warned_dirs:
+                continue
+            if bridge_for(term.data_dir).status().online:
+                self._warned_dirs.add(term.data_dir)
+                self.log("warn", f"The EA is running in '{term.label.strip()}' but no channels are assigned to that "
+                                 "terminal. Open Configure MetaTrader, select it and tick its channels.")
+
     # ------------------------------------------------------------------
     def _poll_terminals(self) -> None:
         for t in self.config.terminals:
@@ -197,6 +218,8 @@ class MainWindow(QMainWindow):
             v = st.values
             account = f"{v.get('login', '')} • {v.get('balance', '')} {v.get('currency', '')}" if st.online else "-"
             ea = st.summary() if t.enabled else "Disabled"
+            if t.enabled and not st.online:
+                ea = "EA not running in this terminal"
             if st.online and v.get("positions"):
                 ea += f" • {v.get('positions')} pos / {v.get('orders', '0')} pending"
             cells = [t.name, account, ea, ", ".join(self.config.channel_title(c) for c in t.channels)]

@@ -9,18 +9,205 @@
 //|  Attach to ONE chart per terminal (any symbol / timeframe).      |
 //+------------------------------------------------------------------+
 #property copyright   "TG2MT5 Copier"
-#property version     "1.00"
+#property version     "1.01"
 #property description "Copies Telegram signals received by the TG2MT5 Copier app."
 
-#include <Trade\Trade.mqh>
 
-#define EA_VERSION   "1.0.0"
+#define EA_VERSION   "1.0.1"
 #define BRIDGE_DIR   "TG2MT5"
 #define INBOX_DIR    "TG2MT5\\inbox"
 #define OUTBOX_DIR   "TG2MT5\\outbox"
 #define STATUS_FILE  "TG2MT5\\status.txt"
 #define TAG          "TGC"
 #define MAX_TP       5
+
+//+------------------------------------------------------------------+
+//| Minimal built-in trade helper (no #include needed, so the EA     |
+//| compiles even in terminals that ship without the standard        |
+//| library). Method names mirror the standard CTrade class.         |
+//+------------------------------------------------------------------+
+class TgTrade
+  {
+private:
+   ulong                   m_magic;
+   ulong                   m_deviation;
+   ENUM_ORDER_TYPE_FILLING m_filling;
+   MqlTradeResult          m_result;
+
+   bool              Send(MqlTradeRequest &req)
+     {
+      ZeroMemory(m_result);
+      req.magic = m_magic;
+      ResetLastError();
+      bool sent = OrderSend(req, m_result);
+      if(!sent && m_result.retcode == 0)
+         m_result.retcode = (uint)GetLastError();
+      return sent && (m_result.retcode == TRADE_RETCODE_DONE ||
+                      m_result.retcode == TRADE_RETCODE_PLACED ||
+                      m_result.retcode == TRADE_RETCODE_DONE_PARTIAL);
+     }
+
+   bool              Open(const ENUM_ORDER_TYPE type, const double volume, const string symbol, double price,
+                          const double sl, const double tp, const string comment)
+     {
+      MqlTradeRequest req;
+      ZeroMemory(req);
+      bool market = (type == ORDER_TYPE_BUY || type == ORDER_TYPE_SELL);
+      if(market)
+         price = (type == ORDER_TYPE_BUY) ? SymbolInfoDouble(symbol, SYMBOL_ASK) : SymbolInfoDouble(symbol, SYMBOL_BID);
+      req.action       = market ? TRADE_ACTION_DEAL : TRADE_ACTION_PENDING;
+      req.symbol       = symbol;
+      req.volume       = volume;
+      req.type         = type;
+      req.price        = price;
+      req.sl           = sl;
+      req.tp           = tp;
+      req.deviation    = m_deviation;
+      req.type_filling = m_filling;
+      req.type_time    = ORDER_TIME_GTC;
+      req.comment      = comment;
+      return Send(req);
+     }
+
+   bool              Close(const ulong ticket, const double volume)
+     {
+      if(!PositionSelectByTicket(ticket))
+         return false;
+      MqlTradeRequest req;
+      ZeroMemory(req);
+      string symbol = PositionGetString(POSITION_SYMBOL);
+      bool isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      req.action       = TRADE_ACTION_DEAL;
+      req.position     = ticket;
+      req.symbol       = symbol;
+      req.volume       = (volume > 0) ? volume : PositionGetDouble(POSITION_VOLUME);
+      req.type         = isBuy ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+      req.price        = isBuy ? SymbolInfoDouble(symbol, SYMBOL_BID) : SymbolInfoDouble(symbol, SYMBOL_ASK);
+      req.deviation    = m_deviation;
+      SetTypeFillingBySymbol(symbol);
+      req.type_filling = m_filling;
+      return Send(req);
+     }
+
+public:
+                     TgTrade(void) : m_magic(0), m_deviation(30), m_filling(ORDER_FILLING_FOK) { ZeroMemory(m_result); }
+
+   void              SetExpertMagicNumber(const ulong magic) { m_magic = magic; }
+   void              SetDeviationInPoints(const ulong points) { m_deviation = points; }
+   void              SetAsyncMode(const bool mode) { }
+
+   void              SetTypeFillingBySymbol(const string symbol)
+     {
+      long modes = SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
+      if((modes & SYMBOL_FILLING_FOK) == SYMBOL_FILLING_FOK)
+         m_filling = ORDER_FILLING_FOK;
+      else if((modes & SYMBOL_FILLING_IOC) == SYMBOL_FILLING_IOC)
+         m_filling = ORDER_FILLING_IOC;
+      else
+         m_filling = ORDER_FILLING_RETURN;
+     }
+
+   bool              Buy(const double volume, const string symbol, const double price, const double sl, const double tp, const string comment)
+     { return Open(ORDER_TYPE_BUY, volume, symbol, price, sl, tp, comment); }
+   bool              Sell(const double volume, const string symbol, const double price, const double sl, const double tp, const string comment)
+     { return Open(ORDER_TYPE_SELL, volume, symbol, price, sl, tp, comment); }
+   bool              BuyLimit(const double volume, const double price, const string symbol, const double sl, const double tp,
+                              const ENUM_ORDER_TYPE_TIME type_time, const datetime expiration, const string comment)
+     { return Open(ORDER_TYPE_BUY_LIMIT, volume, symbol, price, sl, tp, comment); }
+   bool              SellLimit(const double volume, const double price, const string symbol, const double sl, const double tp,
+                               const ENUM_ORDER_TYPE_TIME type_time, const datetime expiration, const string comment)
+     { return Open(ORDER_TYPE_SELL_LIMIT, volume, symbol, price, sl, tp, comment); }
+   bool              BuyStop(const double volume, const double price, const string symbol, const double sl, const double tp,
+                             const ENUM_ORDER_TYPE_TIME type_time, const datetime expiration, const string comment)
+     { return Open(ORDER_TYPE_BUY_STOP, volume, symbol, price, sl, tp, comment); }
+   bool              SellStop(const double volume, const double price, const string symbol, const double sl, const double tp,
+                              const ENUM_ORDER_TYPE_TIME type_time, const datetime expiration, const string comment)
+     { return Open(ORDER_TYPE_SELL_STOP, volume, symbol, price, sl, tp, comment); }
+
+   bool              PositionClose(const ulong ticket) { return Close(ticket, 0.0); }
+   bool              PositionClosePartial(const ulong ticket, const double volume) { return Close(ticket, volume); }
+
+   bool              PositionModify(const ulong ticket, const double sl, const double tp)
+     {
+      if(!PositionSelectByTicket(ticket))
+         return false;
+      MqlTradeRequest req;
+      ZeroMemory(req);
+      req.action   = TRADE_ACTION_SLTP;
+      req.position = ticket;
+      req.symbol   = PositionGetString(POSITION_SYMBOL);
+      req.sl       = sl;
+      req.tp       = tp;
+      return Send(req);
+     }
+
+   bool              OrderDelete(const ulong ticket)
+     {
+      MqlTradeRequest req;
+      ZeroMemory(req);
+      req.action = TRADE_ACTION_REMOVE;
+      req.order  = ticket;
+      return Send(req);
+     }
+
+   bool              OrderModify(const ulong ticket, const double price, const double sl, const double tp,
+                                 const ENUM_ORDER_TYPE_TIME type_time, const datetime expiration)
+     {
+      if(!OrderSelect(ticket))
+         return false;
+      MqlTradeRequest req;
+      ZeroMemory(req);
+      req.action     = TRADE_ACTION_MODIFY;
+      req.order      = ticket;
+      req.symbol     = OrderGetString(ORDER_SYMBOL);
+      req.price      = price;
+      req.sl         = sl;
+      req.tp         = tp;
+      req.type_time  = type_time;
+      req.expiration = expiration;
+      return Send(req);
+     }
+
+   uint              ResultRetcode(void) const { return m_result.retcode; }
+   ulong             ResultOrder(void) const { return m_result.order; }
+
+   string            ResultRetcodeDescription(void) const
+     {
+      switch(m_result.retcode)
+        {
+         case TRADE_RETCODE_REQUOTE:          return "requote";
+         case TRADE_RETCODE_REJECT:           return "request rejected";
+         case TRADE_RETCODE_CANCEL:           return "request canceled";
+         case TRADE_RETCODE_PLACED:           return "order placed";
+         case TRADE_RETCODE_DONE:             return "done";
+         case TRADE_RETCODE_DONE_PARTIAL:     return "done partially";
+         case TRADE_RETCODE_ERROR:            return "request processing error";
+         case TRADE_RETCODE_TIMEOUT:          return "timeout";
+         case TRADE_RETCODE_INVALID:          return "invalid request";
+         case TRADE_RETCODE_INVALID_VOLUME:   return "invalid volume";
+         case TRADE_RETCODE_INVALID_PRICE:    return "invalid price";
+         case TRADE_RETCODE_INVALID_STOPS:    return "invalid SL/TP (too close to price?)";
+         case TRADE_RETCODE_TRADE_DISABLED:   return "trading disabled for this symbol";
+         case TRADE_RETCODE_MARKET_CLOSED:    return "market closed";
+         case TRADE_RETCODE_NO_MONEY:         return "not enough money";
+         case TRADE_RETCODE_PRICE_CHANGED:    return "price changed";
+         case TRADE_RETCODE_PRICE_OFF:        return "no quotes";
+         case TRADE_RETCODE_INVALID_EXPIRATION: return "invalid expiration";
+         case TRADE_RETCODE_TOO_MANY_REQUESTS: return "too many requests";
+         case TRADE_RETCODE_CLIENT_DISABLES_AT: return "Algo Trading is disabled in the terminal";
+         case TRADE_RETCODE_SERVER_DISABLES_AT: return "Algo Trading is disabled by the server";
+         case TRADE_RETCODE_INVALID_FILL:     return "unsupported filling mode";
+         case TRADE_RETCODE_CONNECTION:       return "no connection to the trade server";
+         case TRADE_RETCODE_LIMIT_ORDERS:     return "too many pending orders";
+         case TRADE_RETCODE_LIMIT_VOLUME:     return "volume limit reached";
+         case TRADE_RETCODE_LIMIT_POSITIONS:  return "too many open positions";
+         case 10044:                          return "only closing is allowed";
+         case 10045:                          return "FIFO rule: close older positions first";
+         case 10046:                          return "hedging is not allowed on this account";
+        }
+      return "error " + IntegerToString(m_result.retcode);
+     }
+  };
 
 //--- enums (the comment after each value is what MT5 shows in the inputs dialog)
 enum ENUM_DIRECTION_FILTER
@@ -173,7 +360,7 @@ struct PlannedOrder
   };
 
 //--- globals
-CTrade   g_trade;
+TgTrade  g_trade;
 string   g_keys[];
 string   g_vals[];
 string   g_log[];

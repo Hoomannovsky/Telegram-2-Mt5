@@ -171,14 +171,14 @@ def install_ea(term: Mt5Terminal, source: Optional[Path] = None, compile_timeout
                       "then attach it to one chart.")
     log = mq5.with_suffix(".log")
     started = time.time()
-    cmd = (f'"{editor}" /compile:"{mq5}" /log:"{log}" '
-           f'/inc:"{Path(term.data_dir) / "MQL5"}"')
+    cmd = f'"{editor}" /compile:"{mq5}" /log:"{log}"'
     try:
         subprocess.run(cmd, timeout=compile_timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"EA copied but compiling failed to run: {e}"
     log_text = read_text_any(log) if log.exists() else ""
     if ex5.exists() and ex5.stat().st_mtime >= started - 2:
-        return True, "EA installed and compiled. In MT5: drag 'TG2MT5 > TG2MT5_Copier' onto ONE chart and enable Algo Trading."
+        return True, (f"EA installed and compiled in {term.name}.\n\nIn THIS terminal: Navigator > Expert Advisors > "
+                      "TG2MT5 > TG2MT5_Copier, drag it onto ONE chart and enable Algo Trading.")
     tail = "\n".join(line for line in log_text.splitlines() if "error" in line.lower())[-1500:]
     return False, "EA copied but did not compile.\n" + (tail or log_text[-1500:] or "No compiler log found.")

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLa
                                QVBoxLayout, QWidget)
 from qasync import asyncSlot
 
+from ..bridge import bridge_for
 from ..config import AppConfig, TerminalConfig
 from ..telegram_service import TelegramService
 from ..terminals import Mt5Terminal, ea_state, find_terminals, install_ea, terminal_from_path
@@ -125,8 +126,13 @@ class TerminalDialog(QDialog):
         self.term_list.clear()
         for t in self.terminals:
             n = len(self.selection.get(t.data_dir, ()))
-            suffix = f"\n   {n} channel(s)" if n else ""
-            self.term_list.addItem(QListWidgetItem(f"{t.label}\n   {t.install_dir or t.data_dir}{suffix}"))
+            running = bridge_for(t.data_dir).status().online
+            badge = "\u25cf EA running" if running else "\u25cb EA not running"
+            chans = f"{n} channel(s)" if n else "no channels"
+            item = QListWidgetItem(f"{t.label}\n   {t.install_dir or t.data_dir}\n   {badge}  \u2022  {chans}")
+            if running:
+                item.setForeground(Qt.green)
+            self.term_list.addItem(item)
         if not self.terminals:
             self.term_list.addItem("No MT5 found. Start MT5 once, or use Browse.")
             self.term_list.item(0).setFlags(Qt.NoItemFlags)
@@ -155,8 +161,16 @@ class TerminalDialog(QDialog):
         acct = f"<br>Account: {t.login} @ {t.server}" if t.login else ""
         self.detail.setText(f"<b>{t.name}</b>{acct}<br><span style='color:#8b97ab'>Data folder: {t.data_dir}</span>")
         state = ea_state(t.data_dir)
-        self.ea_status.setText(f"EA: {state}")
-        self.ea_status.setProperty("status", "ok" if state == "installed" else "warn")
+        st = bridge_for(t.data_dir).status()
+        if st.online:
+            acct = st.values.get("login", "")
+            text = f"EA running on account {acct}" + ("" if st.trade_allowed else " \u2014 turn on Algo Trading!")
+            ok = st.trade_allowed
+        else:
+            text = f"EA: {state} \u2022 not running in this terminal"
+            ok = False
+        self.ea_status.setText(text)
+        self.ea_status.setProperty("status", "ok" if ok else "warn")
         self.ea_status.style().unpolish(self.ea_status)
         self.ea_status.style().polish(self.ea_status)
         self.enabled_box.blockSignals(True)

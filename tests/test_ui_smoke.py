@@ -31,7 +31,7 @@ def test_windows_build(qapp, tmp_path, monkeypatch):
     tg = TelegramService(tmp_path / "s")
     win = MainWindow(cfg, SignalStore(), tg)
     win._poll_terminals()
-    assert win.table.item(0, 2).text() == "EA offline"
+    assert win.table.item(0, 2).text() == "EA not running in this terminal"
 
     s = SettingsDialog(cfg, win)
     s.test_in.setPlainText("GOLD BUY ZONE 3649 - 3643\nSL 3638\nTP1 3654")
@@ -70,3 +70,20 @@ def test_login_asks_api_without_builtin_key(qapp, tmp_path, monkeypatch):
         pytest.skip("build has an embedded key")
     d = LoginDialog(AppConfig(), TelegramService(tmp_path / "s"))
     assert d.api_visible and not d.advanced.isVisibleTo(d)
+
+
+def test_terminal_list_shows_running_ea(qapp, tmp_path, monkeypatch):
+    import time
+    monkeypatch.setenv("TG2MT5_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from tg2mt5.config import AppConfig, TerminalConfig
+    from tg2mt5.telegram_service import TelegramService
+    from tg2mt5.ui.terminal_dialog import TerminalDialog
+    data = tmp_path / "Vantage"
+    (data / "MQL5" / "Files" / "TG2MT5").mkdir(parents=True)
+    (data / "MQL5" / "Files" / "TG2MT5" / "status.txt").write_text(f"time={int(time.time())}\ntrade_allowed=1\nlogin=7\n")
+    cfg = AppConfig(terminals=[TerminalConfig(data_dir=str(data), name="Vantage", channels=[-1])])
+    d = TerminalDialog(cfg, TelegramService(tmp_path / "s"))
+    assert "EA running" in d.term_list.item(0).text()
+    d.term_list.setCurrentRow(0)
+    assert d.ea_status.text() == "EA running on account 7"
