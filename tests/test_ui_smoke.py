@@ -42,3 +42,31 @@ def test_windows_build(qapp, tmp_path, monkeypatch):
     LoginDialog(cfg, tg, win)
     d = TerminalDialog(cfg, tg, win)
     assert d.chat_list.count() == 1
+
+
+def test_login_needs_only_phone_with_builtin_key(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("TG2MT5_HOME", str(tmp_path))
+    monkeypatch.setenv("TG2MT5_API_ID", "12345")
+    monkeypatch.setenv("TG2MT5_API_HASH", "a" * 32)
+    from tg2mt5.config import AppConfig, builtin_api
+    from tg2mt5.telegram_service import TelegramService
+    from tg2mt5.ui.login_dialog import LoginDialog
+    assert builtin_api() == (12345, "a" * 32)
+    cfg = AppConfig()
+    assert cfg.api_credentials() == (12345, "a" * 32)
+    d = LoginDialog(cfg, TelegramService(tmp_path / "s"))
+    assert not d.api_visible and d.phone.isVisibleTo(d) and not d.api_id.isVisibleTo(d)
+    d._set_api_visible(True)
+    assert d.api_id.isVisibleTo(d)
+
+
+def test_login_asks_api_without_builtin_key(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("TG2MT5_HOME", str(tmp_path))
+    monkeypatch.delenv("TG2MT5_API_ID", raising=False)
+    from tg2mt5.config import AppConfig, builtin_api
+    from tg2mt5.telegram_service import TelegramService
+    from tg2mt5.ui.login_dialog import LoginDialog
+    if builtin_api():
+        pytest.skip("build has an embedded key")
+    d = LoginDialog(AppConfig(), TelegramService(tmp_path / "s"))
+    assert d.api_visible and not d.advanced.isVisibleTo(d)

@@ -30,6 +30,8 @@ QPushButton:disabled {{ color: {MUTED}; }}
 QPushButton#primary {{ background: {ACCENT}; border: none; color: #0b1a18; font-weight: 600; }}
 QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton#primary:disabled {{ background: {BORDER}; color: {MUTED}; }}
+QPushButton#link {{ background: transparent; border: none; color: {ACCENT}; padding: 2px 0; text-align: left; }}
+QPushButton#link:hover {{ color: {ACCENT_HOVER}; text-decoration: underline; }}
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QListWidget, QTableWidget {{
     background: {FIELD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 4px;
     selection-background-color: {ACCENT}; selection-color: #0b1a18; }}

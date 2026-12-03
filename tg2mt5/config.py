@@ -40,6 +40,23 @@ DEFAULT_ALIASES: dict[str, str] = {
 }
 
 
+def builtin_api() -> Optional[tuple[int, str]]:
+    """App API ID/hash baked into the build (tg2mt5/_build_keys.py, written by CI from
+    repository secrets) or given via TG2MT5_API_ID / TG2MT5_API_HASH. Users then only
+    sign in with phone + code."""
+    try:
+        from . import _build_keys  # type: ignore[attr-defined]
+        if int(_build_keys.API_ID) and _build_keys.API_HASH:
+            return int(_build_keys.API_ID), str(_build_keys.API_HASH)
+    except (ImportError, AttributeError, ValueError):
+        pass
+    try:
+        api_id, api_hash = int(os.environ.get("TG2MT5_API_ID", "0")), os.environ.get("TG2MT5_API_HASH", "")
+    except ValueError:
+        return None
+    return (api_id, api_hash) if api_id and api_hash else None
+
+
 def _kw(*words: str):
     return field(default_factory=lambda: list(words))
 
@@ -93,6 +110,12 @@ class AppConfig:
     channel_titles: dict[str, str] = field(default_factory=dict)
 
     # ---- helpers -------------------------------------------------------
+    def api_credentials(self) -> Optional[tuple[int, str]]:
+        """The user's own API ID/hash if entered (Advanced), else the built-in one."""
+        if self.api_id and self.api_hash:
+            return self.api_id, self.api_hash
+        return builtin_api()
+
     def aliases(self) -> dict[str, str]:
         merged = dict(DEFAULT_ALIASES)
         merged.update({k.strip().upper(): v.strip().upper()

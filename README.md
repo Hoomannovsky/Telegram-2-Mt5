@@ -22,10 +22,10 @@ Telegram channel ──> TG2MT5 Copier app ──(command files)──> TG2MT5_C
 
 1. **Download** the latest build: GitHub → *Actions* → *Build Windows app* → artifact
    `TG2MT5Copier-windows` (contains `TG2MT5Copier.exe`).
-2. **Telegram API key** (once): go to <https://my.telegram.org/apps>, log in, create an app
-   (any name), copy the **API ID** and **API hash**.
-3. **Run `TG2MT5Copier.exe`** → *Sign in* → enter API ID, hash and phone → enter the code Telegram sends you
-   (and your 2-step password if you have one).
+2. **Run `TG2MT5Copier.exe`** → *Sign in* → enter your phone number → enter the code Telegram sends you
+   (and your 2-step password if you have one). The app can then read every channel your account has joined.
+3. *(Builds without a built-in key only)* the sign-in screen also asks for an API ID/hash. See
+   [Built-in Telegram app key](#built-in-telegram-app-key).
 4. **Configure MetaTrader** → pick a terminal → *Install / update EA* (copies and compiles the EA with that
    terminal's MetaEditor) → tick the channels it should copy → *Save*.
 5. **In MT5**: open any chart → *Navigator → Expert Advisors → TG2MT5 → TG2MT5_Copier* → drag onto **one** chart.
@@ -64,6 +64,19 @@ The EA expects a **hedging** account. On netting accounts, layers merge into one
 
 All keywords are editable in *Settings*. Messages older than 3 minutes (configurable) are ignored so that
 nothing old gets executed after a restart.
+
+## Built-in Telegram app key
+
+Every Telegram client program needs an "app key" (API ID + hash). It identifies the **program**, not a channel,
+so it doesn't limit which channels you can read. Telegram Desktop has its own key built in. To make this app work
+the same way (users only enter phone + code), add the key to the build once:
+
+1. Log in at <https://my.telegram.org/apps> → create an application (any name, platform *Desktop*).
+2. In this GitHub repository: *Settings → Secrets and variables → Actions → New repository secret*:
+   `TG_API_ID` = the App api_id, `TG_API_HASH` = the App api_hash.
+3. Re-run the *Build Windows app* workflow. The new `.exe` has the key built in.
+
+A key entered under *Advanced: use my own API ID* on the sign-in screen overrides the built-in one.
 
 ## Development
 

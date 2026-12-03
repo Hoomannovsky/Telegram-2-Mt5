@@ -115,8 +115,9 @@ class MainWindow(QMainWindow):
                              f"<span style='color:{color}; white-space:pre'>{html.escape(text)}</span>")
 
     async def startup(self) -> None:
-        if self.config.api_id and self.config.api_hash:
-            self.tg.configure(self.config.api_id, self.config.api_hash)
+        creds = self.config.api_credentials()
+        if creds:
+            self.tg.configure(*creds)
             if await self.tg.start():
                 if not self.config.terminals:
                     self.log("warn", "No terminal is copying any channel yet: click Configure MetaTrader.")

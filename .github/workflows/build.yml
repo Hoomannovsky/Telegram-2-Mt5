@@ -25,12 +25,26 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q
 
+      - name: Embed Telegram app key (from repository secrets, if set)
+        shell: pwsh
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          if ($env:TG_API_ID -and $env:TG_API_HASH) {
+            "API_ID = $($env:TG_API_ID.Trim())`nAPI_HASH = `"$($env:TG_API_HASH.Trim())`"`n" | Set-Content -Encoding ascii tg2mt5/_build_keys.py
+            Write-Host "Built-in Telegram key embedded: users sign in with phone + code only."
+          } else {
+            Write-Host "::warning::No TG_API_ID / TG_API_HASH secrets: the app will ask for an API ID at sign-in."
+          }
+
       - name: Build exe
         run: >
           pyinstaller --noconfirm --onefile --windowed
           --name TG2MT5Copier
           --add-data "ea/TG2MT5_Copier.mq5;ea"
           --collect-submodules telethon
+          --hidden-import tg2mt5._build_keys
           run_app.py
 
       - name: Package

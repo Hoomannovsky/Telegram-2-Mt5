@@ -12,3 +12,5 @@ dist/
 config.json
 signals.db
 ea/*.ex5
+# app key baked in by CI from repository secrets
+tg2mt5/_build_keys.py
