@@ -6,6 +6,8 @@ from tg2mt5.terminals import ea_paths, ea_state, find_terminals, install_ea, ter
 
 
 def make_terminal(appdata, hash_, install, login="12345", server="Demo-Server"):
+    install.mkdir(parents=True, exist_ok=True)
+    (install / "terminal64.exe").write_bytes(b"")
     d = appdata / "MetaQuotes" / "Terminal" / hash_
     (d / "MQL5" / "Experts").mkdir(parents=True)
     (d / "origin.txt").write_bytes(str(install).encode("utf-16"))
@@ -15,10 +17,14 @@ def make_terminal(appdata, hash_, install, login="12345", server="Demo-Server"):
 
 
 def test_find_terminals_reads_origin_and_account(tmp_path):
-    make_terminal(tmp_path, "AAA", r"C:\Program Files\MetaTrader 5")
-    make_terminal(tmp_path, "BBB", r"C:\Program Files\Broker MT5", login="999")
+    make_terminal(tmp_path, "AAA", tmp_path / "Program Files" / "MetaTrader 5")
+    make_terminal(tmp_path, "BBB", tmp_path / "Program Files" / "Broker MT5", login="999")
+    # data folder of an uninstalled terminal is skipped on Windows
+    stale = make_terminal(tmp_path, "CCC", tmp_path / "gone")
+    (tmp_path / "gone" / "terminal64.exe").unlink()
     (tmp_path / "MetaQuotes" / "Terminal" / "Common").mkdir()  # not a terminal
     ts = sorted(find_terminals(str(tmp_path), program_dirs=[]), key=lambda t: t.data_dir)
+    ts = [t for t in ts if t.data_dir != str(stale)]  # (only filtered on Windows)
     assert [t.name for t in ts] == ["MetaTrader 5", "Broker MT5"]
     assert ts[0].login == "12345" and ts[0].server == "Demo-Server"
     assert terminal_from_path(ts[1].data_dir).login == "999"
