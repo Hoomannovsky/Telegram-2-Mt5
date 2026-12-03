@@ -1192,7 +1192,7 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
       return;
    double hitPrice = HistoryDealGetDouble(trans.deal, DEAL_PRICE);
    GlobalVariableSet(SigVar(sig, "hit" + IntegerToString(tp)), hitPrice);
-   g_trade.SetExpertMagicNumber(InpMagic);
+   g_trade.SetExpertMagicNumber((ulong)InpMagic);
 
    if(InpDeletePendingOnTp)
      {
@@ -1379,8 +1379,8 @@ void ProcessInbox()
 //+------------------------------------------------------------------+
 int OnInit()
   {
-   g_trade.SetExpertMagicNumber(InpMagic);
-   g_trade.SetDeviationInPoints(InpSlippagePoints);
+   g_trade.SetExpertMagicNumber((ulong)InpMagic);
+   g_trade.SetDeviationInPoints((ulong)InpSlippagePoints);
    g_trade.SetAsyncMode(false);
    FolderCreate(BRIDGE_DIR);
    FolderCreate(INBOX_DIR);
