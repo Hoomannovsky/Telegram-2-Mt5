@@ -87,3 +87,40 @@ def test_terminal_list_shows_running_ea(qapp, tmp_path, monkeypatch):
     assert "EA running" in d.term_list.item(0).text()
     d.term_list.setCurrentRow(0)
     assert d.ea_status.text() == "EA running on account 7"
+
+
+def _window_with_terminal(tmp_path, status: str | None):
+    import time
+    from tg2mt5.config import AppConfig, TerminalConfig
+    from tg2mt5.store import SignalStore
+    from tg2mt5.telegram_service import TelegramService
+    from tg2mt5.ui.main_window import MainWindow
+    data = tmp_path / "T"
+    root = data / "MQL5" / "Files" / "TG2MT5"
+    (root / "inbox").mkdir(parents=True)
+    if status is not None:
+        (root / "status.txt").write_text(f"time={int(time.time())}\ntrade_allowed=1\nlogin=464206497\n{status}")
+    old = root / "inbox" / "00000000000000000001.cmd"
+    old.write_text("action=OPEN\nsig=1\n")
+    import os
+    os.utime(old, (time.time() - 30, time.time() - 30))
+    cfg = AppConfig(terminals=[TerminalConfig(data_dir=str(data), name="MetaTrader 5", channels=[-1])])
+    return MainWindow(cfg, SignalStore(), TelegramService(tmp_path / "s"))
+
+
+@pytest.mark.parametrize("status,expected", [
+    (None, "EA is not running"),
+    ("", "old EA version"),
+    ("waiting=0\ndata_path=C:\\X\n", "cannot see the command files"),
+    ("waiting=1\n", "sees 1 command(s)"),
+])
+def test_waiting_command_diagnostics(qapp, tmp_path, monkeypatch, status, expected):
+    monkeypatch.setenv("TG2MT5_HOME", str(tmp_path))
+    w = _window_with_terminal(tmp_path, status)
+    w._poll_terminals()
+    text = w.log_view.toPlainText()
+    assert expected in text
+    if status is not None:
+        assert "MetaTrader 5 (464206497)" in text  # name shows the account
+    w._poll_terminals()
+    assert w.log_view.toPlainText().count(expected) == 1  # reported once

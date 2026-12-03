@@ -260,7 +260,7 @@ class TerminalDialog(QDialog):
                 continue
             new_terms.append(TerminalConfig(
                 data_dir=data_dir,
-                name=(t.name if t else (old.name if old else data_dir)),
+                name=((f"{t.name} ({t.login})" if t.login else t.name) if t else (old.name if old else data_dir)),
                 install_dir=(t.install_dir if t else (old.install_dir if old else "")),
                 channels=sorted(chans),
                 enabled=self.enabled.get(data_dir, True),

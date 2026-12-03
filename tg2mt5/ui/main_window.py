@@ -40,7 +40,7 @@ class MainWindow(QMainWindow):
     def __init__(self, config: AppConfig, store: SignalStore, tg: TelegramService):
         super().__init__()
         self.config, self.store, self.tg = config, store, tg
-        self.router = Router(lambda: self.config, store)
+        self.router = Router(lambda: self.config, store, name_of=lambda t: self.display_name(t))
         self.setWindowTitle(APP_NAME)
         self.resize(980, 680)
 
@@ -105,6 +105,8 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll_terminals)
         self.timer.start(1000)
+        self._accounts: dict[str, str] = {}
+        self._reported_waiting: set[str] = set()
         self._refresh_table()
         self._warned_dirs: set[str] = set()
         self.scan_timer = QTimer(self)
@@ -194,14 +196,53 @@ class MainWindow(QMainWindow):
                                  "terminal. Open Configure MetaTrader, select it and tick its channels.")
 
     # ------------------------------------------------------------------
+    def display_name(self, t) -> str:
+        """Terminal name plus account number, so two 'MetaTrader 5' installs can be told apart."""
+        if t.data_dir not in self._accounts:
+            from pathlib import Path
+            from ..terminals import read_account
+            self._accounts[t.data_dir] = read_account(Path(t.data_dir))[0]
+        acct = bridge_for(t.data_dir).status().values.get("login") or self._accounts[t.data_dir]
+        return f"{t.name} ({acct})" if acct and acct not in t.name else t.name
+
     def _poll_terminals(self) -> None:
+        now = time.time()
         for t in self.config.terminals:
             bridge = bridge_for(t.data_dir)
+            name = self.display_name(t)
             for ack in bridge.poll_acks():
                 level = "ok" if ack.ok else "warn"
                 for line in ack.lines or ["(no details)"]:
-                    self.log(level, f"  [{t.name}] {line}")
+                    self.log(level, f"  [{name}] {line}")
+            self._check_waiting(t, bridge, name, now)
         self._refresh_table()
+
+    def _check_waiting(self, t, bridge, name: str, now: float) -> None:
+        """Explain commands that sit in a terminal's inbox instead of being executed."""
+        try:
+            waiting = [p for p in bridge.inbox.glob("*.cmd") if now - p.stat().st_mtime > 6]
+        except OSError:
+            return
+        new = [p for p in waiting if p.name not in self._reported_waiting]
+        if not new:
+            return
+        self._reported_waiting.update(p.name for p in new)
+        st = bridge.status(now)
+        if not st.online:
+            self.log("warn", f"  [{name}] {len(new)} command(s) waiting: the EA is not running in this terminal. "
+                             "Attach TG2MT5_Copier to a chart there, or untick this terminal's channels.")
+        elif not st.trade_allowed:
+            self.log("warn", f"  [{name}] {len(new)} command(s) waiting: Algo Trading is OFF in this terminal.")
+        elif st.values.get("waiting") is None:
+            self.log("warn", f"  [{name}] the EA is running but did not take the command. It is an old EA version: "
+                             "click Configure MetaTrader > Install / update EA, then re-attach it to the chart.")
+        elif st.values.get("waiting", "0") == "0":
+            self.log("error", f"  [{name}] the EA cannot see the command files. The EA reads "
+                              f"{st.values.get('data_path', '?')}\\MQL5\\Files\\TG2MT5\\inbox, the app writes "
+                              f"{bridge.inbox}. Please send this line to support.")
+        else:
+            self.log("error", f"  [{name}] the EA sees {st.values.get('waiting')} command(s) but did not execute them. "
+                              "Check MT5 Toolbox > Experts for TG2MT5 messages.")
 
     def _refresh_table(self) -> None:
         terms = self.config.terminals
@@ -222,9 +263,13 @@ class MainWindow(QMainWindow):
                 ea = "EA not running in this terminal"
             if st.online and v.get("positions"):
                 ea += f" • {v.get('positions')} pos / {v.get('orders', '0')} pending"
-            cells = [t.name, account, ea, ", ".join(self.config.channel_title(c) for c in t.channels)]
+            if st.online:
+                ea += f" \u2022 v{v.get('version', '?')}"
+            cells = [self.display_name(t), account, ea, ", ".join(self.config.channel_title(c) for c in t.channels)]
+            tip = "\n".join(f"{k}: {v.get(k)}" for k in ("version", "processed", "waiting", "last", "data_path") if v.get(k))
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
+                item.setToolTip(tip or t.data_dir)
                 if col == 2:
                     ok = st.online and st.trade_allowed and t.enabled
                     item.setForeground(Qt.green if ok else Qt.yellow)

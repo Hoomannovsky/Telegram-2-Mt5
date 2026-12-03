@@ -9,11 +9,11 @@
 //|  Attach to ONE chart per terminal (any symbol / timeframe).      |
 //+------------------------------------------------------------------+
 #property copyright   "TG2MT5 Copier"
-#property version     "1.01"
+#property version     "1.02"
 #property description "Copies Telegram signals received by the TG2MT5 Copier app."
 
 
-#define EA_VERSION   "1.0.1"
+#define EA_VERSION   "1.0.2"
 #define BRIDGE_DIR   "TG2MT5"
 #define INBOX_DIR    "TG2MT5\\inbox"
 #define OUTBOX_DIR   "TG2MT5\\outbox"
@@ -366,6 +366,31 @@ string   g_vals[];
 string   g_log[];
 datetime g_lastBeat = 0;
 bool     g_warnedTrade = false;
+int      g_waiting = 0;        // command files seen in the inbox at the last scan
+int      g_processed = 0;      // commands executed since the EA started
+string   g_lastResult = "";    // short result of the last command
+string   g_done[];             // names of commands already executed (never run twice)
+
+bool AlreadyDone(const string name)
+  {
+   for(int i = ArraySize(g_done) - 1; i >= 0; i--)
+      if(g_done[i] == name)
+         return true;
+   return false;
+  }
+
+void MarkDone(const string name)
+  {
+   int n = ArraySize(g_done);
+   if(n >= 500)
+     {
+      for(int i = 1; i < n; i++)
+         g_done[i - 1] = g_done[i];
+      n--;
+     }
+   ArrayResize(g_done, n + 1);
+   g_done[n] = name;
+  }
 
 //+------------------------------------------------------------------+
 //| helpers: logging, strings                                        |
@@ -1483,6 +1508,11 @@ void WriteHeartbeat()
    FileWriteString(h, "positions=" + IntegerToString(positions) + "\r\n");
    FileWriteString(h, "orders=" + IntegerToString(orders) + "\r\n");
    FileWriteString(h, "signals=" + IntegerToString(CountOpenSignals()) + "\r\n");
+   FileWriteString(h, "waiting=" + IntegerToString(g_waiting) + "\r\n");
+   FileWriteString(h, "processed=" + IntegerToString(g_processed) + "\r\n");
+   FileWriteString(h, "last=" + g_lastResult + "\r\n");
+   FileWriteString(h, "symbol=" + _Symbol + "\r\n");
+   FileWriteString(h, "data_path=" + TerminalInfoString(TERMINAL_DATA_PATH) + "\r\n");
    FileClose(h);
    FileMove(tmp, 0, STATUS_FILE, FILE_REWRITE);
    g_lastBeat = TimeLocal();
@@ -1515,7 +1545,10 @@ void ProcessInbox()
    string fname;
    long h = FileFindFirst(INBOX_DIR + "\\*.cmd", fname);
    if(h == INVALID_HANDLE)
+     {
+      g_waiting = 0;
       return;
+     }
    int n = 0;
    do
      {
@@ -1524,13 +1557,14 @@ void ProcessInbox()
      }
    while(FileFindNext(h, fname));
    FileFindClose(h);
+   g_waiting = n;
    if(n == 0)
       return;
 
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED))
      {
       if(!g_warnedTrade)
-         Print("TG2MT5: ", n, " command(s) waiting - enable Algo Trading to execute them");
+         Print("TG2MT5: ", n, " command(s) waiting - enable Algo Trading (toolbar) and 'Allow Algo Trading' in the EA properties");
       g_warnedTrade = true;
       return;   // keep files; OPEN commands expire via InpMaxSignalAgeSec
      }
@@ -1539,7 +1573,14 @@ void ProcessInbox()
    for(int i = 0; i < n; i++)
      {
       string path = INBOX_DIR + "\\" + names[i];
+      if(AlreadyDone(names[i]))
+        {
+         FileDelete(path);   // executed before but could not be deleted then
+         continue;
+        }
+      MarkDone(names[i]);
       ArrayResize(g_log, 0);
+      Print("TG2MT5: received command ", names[i]);
       bool ok = false;
       if(LoadCommand(path))
         {
@@ -1557,8 +1598,15 @@ void ProcessInbox()
       else
          Log("Could not read " + path);
       WriteAck(names[i], ok);
-      FileDelete(path);
+      g_processed++;
+      g_lastResult = (ok ? "OK: " : "FAILED: ") + (ArraySize(g_log) > 0 ? g_log[ArraySize(g_log) - 1] : "");
+      StringReplace(g_lastResult, "\r", " ");
+      StringReplace(g_lastResult, "\n", " ");
+      if(!FileDelete(path))
+         Print("TG2MT5: could not delete ", path, " error ", GetLastError());
      }
+   g_waiting = 0;
+   WriteHeartbeat();
   }
 
 //+------------------------------------------------------------------+
@@ -1576,7 +1624,8 @@ int OnInit()
       Print("TG2MT5 WARNING: this is not a hedging account - layers and per-TP orders will merge into one position.");
    EventSetMillisecondTimer((int)MathMax(100, InpTimerMs));
    WriteHeartbeat();
-   Print("TG2MT5 Copier EA ", EA_VERSION, " started. Waiting for signals from the desktop app.");
+   Print("TG2MT5 Copier EA ", EA_VERSION, " started on account ", AccountInfoInteger(ACCOUNT_LOGIN),
+         ". Reading commands from ", TerminalInfoString(TERMINAL_DATA_PATH), "\\MQL5\\Files\\", INBOX_DIR);
    return INIT_SUCCEEDED;
   }
 

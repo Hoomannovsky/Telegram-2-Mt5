@@ -27,11 +27,13 @@ def _preview(text: str, n: int = 70) -> str:
 class Router:
     def __init__(self, config: Callable[[], AppConfig], store: SignalStore,
                  bridges: Callable[[str], TerminalBridge] = bridge_for,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 name_of: Optional[Callable[[TerminalConfig], str]] = None):
         self._config = config
         self.store = store
         self._bridges = bridges
         self._clock = clock
+        self._name_of = name_of or (lambda t: t.name or t.data_dir)
         self.parser: Optional[SignalParser] = None
         self.reload()
 
@@ -134,7 +136,7 @@ class Router:
     def _send(self, targets: list[TerminalConfig], cmd: dict) -> list[LogEntry]:
         logs = []
         for t in targets:
-            name = t.name or t.data_dir
+            name = self._name_of(t)
             try:
                 self._bridges(t.data_dir).send(cmd)
                 logs.append(LogEntry("info", f"     sent to {name}"))
