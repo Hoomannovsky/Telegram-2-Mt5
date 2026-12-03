@@ -1,0 +1,47 @@
+name: Build Windows app
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+
+      - name: Build exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed
+          --name TG2MT5Copier
+          --add-data "ea/TG2MT5_Copier.mq5;ea"
+          --collect-submodules telethon
+          run_app.py
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item dist/TG2MT5Copier.exe release/
+          Copy-Item ea/TG2MT5_Copier.mq5 release/
+          Copy-Item README.md release/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TG2MT5Copier-windows
+          path: release/

@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+*.spec
+.pytest_cache/
+# never commit Telegram sessions or local settings
+*.session
+*.session-journal
+config.json
+signals.db
+ea/*.ex5

@@ -1,0 +1,9 @@
+[project]
+name = "tg2mt5-copier"
+version = "0.1.0"
+description = "Copies Telegram trading signals to MetaTrader 5 (Windows desktop app + MQL5 EA)"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
