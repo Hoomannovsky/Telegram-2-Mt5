@@ -9,15 +9,16 @@
 //|  Attach to ONE chart per terminal (any symbol / timeframe).      |
 //+------------------------------------------------------------------+
 #property copyright   "TG2MT5 Copier"
-#property version     "1.02"
+#property version     "1.10"
 #property description "Copies Telegram signals received by the TG2MT5 Copier app."
 
 
-#define EA_VERSION   "1.0.2"
+#define EA_VERSION   "1.1.0"
 #define BRIDGE_DIR   "TG2MT5"
 #define INBOX_DIR    "TG2MT5\\inbox"
 #define OUTBOX_DIR   "TG2MT5\\outbox"
 #define STATUS_FILE  "TG2MT5\\status.txt"
+#define LOCK_FILE    "TG2MT5\\ea.lock"
 #define TAG          "TGC"
 #define MAX_TP       5
 
@@ -269,6 +270,8 @@ input double                InpDeviationPips    = 10.0;           // Price range
 input int                   InpPendingExpiryHrs = 12;             // Delete unfilled layers after (hours, 0 = never)
 input int                   InpMaxSignalAgeSec  = 300;            // Reject OPEN commands older than (seconds)
 
+// NOTE: when "Set lots, layers and TPs here" is ticked in the desktop app, the app's values
+// replace: entry layers, TP mode, TP1-5 open, Hold TP, lot sizing mode, risk % and lots per TP.
 input group "===== Entry Layers ====="
 input int                   InpLayers           = 5;              // Entry layers per signal
 input double                InpLayerStepPips    = 20.0;           // Layer spacing if the signal has no zone (pips)
@@ -370,6 +373,18 @@ int      g_waiting = 0;        // command files seen in the inbox at the last sc
 int      g_processed = 0;      // commands executed since the EA started
 string   g_lastResult = "";    // short result of the last command
 string   g_done[];             // names of commands already executed (never run twice)
+int      g_lock = INVALID_HANDLE;  // held open while this copy of the EA is the active one
+datetime g_lastLockTry = 0;
+
+//--- trade settings of the OPEN command being executed (EA inputs, or sent by the app)
+bool     g_managed = false;    // true = settings came from the app
+int      g_layers = 1;
+bool     g_splitTp = true;
+bool     g_useTp[MAX_TP];
+bool     g_holdTp = false;
+bool     g_riskLots = false;
+double   g_riskPercent = 0.0;
+double   g_lots[MAX_TP];
 
 bool AlreadyDone(const string name)
   {
@@ -485,6 +500,52 @@ long ArgL(const string key, const long def = 0)
 bool ArgFlag(const string key)
   {
    return Arg(key, "0") == "1";
+  }
+
+//+------------------------------------------------------------------+
+//| trade settings: EA inputs, or the values sent by the app         |
+//+------------------------------------------------------------------+
+bool LoadTradeSettings(const bool fromApp)
+  {
+   g_managed     = fromApp;
+   g_layers      = InpLayers;
+   g_splitTp     = (InpTpMode == TPM_SPLIT);
+   g_useTp[0]    = InpUseTp1;
+   g_useTp[1]    = InpUseTp2;
+   g_useTp[2]    = InpUseTp3;
+   g_useTp[3]    = InpUseTp4;
+   g_useTp[4]    = InpUseTp5;
+   g_holdTp      = InpOpenHoldTp;
+   g_riskLots    = (InpLotMode == LOTM_RISK);
+   g_riskPercent = InpRiskPercent;
+   g_lots[0]     = InpLotTp1;
+   g_lots[1]     = InpLotTp2;
+   g_lots[2]     = InpLotTp3;
+   g_lots[3]     = InpLotTp4;
+   g_lots[4]     = InpLotTp5;
+   if(!fromApp)
+      return true;
+
+   // Never guess: a missing or odd value rejects the signal instead of trading the wrong size.
+   int layers = (int)ArgL("set_layers", 0);
+   string mode = Arg("set_lot_mode");
+   string tpList = Arg("set_tps");
+   double lot = ArgD("set_lot", 0.0);
+   double risk = ArgD("set_risk", 0.0);
+   if(layers < 1 || layers > 20 || lot <= 0 || tpList == "" || (mode != "FIXED" && mode != "RISK") ||
+      (mode == "RISK" && (risk <= 0 || risk > 100)))
+      return false;
+   g_layers      = layers;
+   g_splitTp     = true;
+   g_holdTp      = ArgFlag("set_hold");
+   g_riskLots    = (mode == "RISK");
+   g_riskPercent = risk;
+   for(int k = 0; k < MAX_TP; k++)
+     {
+      g_useTp[k] = (StringFind(tpList, IntegerToString(k + 1)) >= 0);
+      g_lots[k]  = lot;
+     }
+   return true;
   }
 
 //+------------------------------------------------------------------+
@@ -784,7 +845,7 @@ void BuildEntries(const int dir, const double price, double lo, double hi, const
    ArrayResize(prices, 0);
    ArrayResize(market, 0);
    ArrayResize(stop, 0);
-   int n = (int)MathMax(1, InpLayers);
+   int n = (int)MathMax(1, g_layers);
    double step = InpLayerStepPips * pip;
    double dev = InpDeviationPips * pip;
    bool hasEntry = (lo > 0 || hi > 0);
@@ -860,27 +921,14 @@ void BuildEntries(const int dir, const double price, double lo, double hi, const
 
 bool UseTp(const int idx)
   {
-   switch(idx)
-     {
-      case 1: return InpUseTp1;
-      case 2: return InpUseTp2;
-      case 3: return InpUseTp3;
-      case 4: return InpUseTp4;
-      case 5: return InpUseTp5;
-     }
-   return false;
+   return idx >= 1 && idx <= MAX_TP && g_useTp[idx - 1];
   }
 
 double LotForTp(const int idx)
   {
-   switch(idx)
-     {
-      case 1: return InpLotTp1;
-      case 2: return InpLotTp2;
-      case 3: return InpLotTp3;
-      case 4: return InpLotTp4;
-     }
-   return InpLotTp5;
+   if(idx >= 1 && idx <= MAX_TP)
+      return g_lots[idx - 1];
+   return g_lots[MAX_TP - 1];
   }
 
 void AddTpPlan(int &idx[], double &absTp[], double &relPips[], const int i, const double a, const double r)
@@ -906,15 +954,17 @@ void BuildTpPlan(const double &tps[], const bool &present[], const bool &hold[],
 
    if(lastNumeric > 0)
      {
-      if(InpTpMode == TPM_SPLIT)
+      if(g_splitTp)
         {
          for(int k = 0; k < MAX_TP; k++)
            {
-            if(!present[k] || !UseTp(k + 1))
+            // the app has one "keep a runner" option, whichever TP number says Hold
+            bool runner = g_managed && g_holdTp && hold[k];
+            if(!present[k] || (!UseTp(k + 1) && !runner))
                continue;
             if(hold[k])
               {
-               if(InpOpenHoldTp)
+               if(g_holdTp)
                   AddTpPlan(idx, absTp, relPips, k + 1, 0.0, 0.0);
               }
             else
@@ -978,8 +1028,10 @@ bool PlaceOrder(const string symbol, const int dir, const PlannedOrder &o, const
    return true;
   }
 
-bool HandleOpen(const long sig)
+bool HandleOpen(const long sig, const bool fromApp)
   {
+   if(!LoadTradeSettings(fromApp))
+     { Log("Signal #" + IntegerToString(sig) + " rejected: invalid lot/layer/TP settings received from the app"); return false; }
    long ts = ArgL("ts", 0);
    if(InpMaxSignalAgeSec > 0 && ts > 0 && (long)TimeGMT() - ts > InpMaxSignalAgeSec)
      {
@@ -1080,10 +1132,10 @@ bool HandleOpen(const long sig)
      { Log("Signal #" + IntegerToString(sig) + ": nothing to open (TPs already passed?)"); return false; }
 
    // risk based lots: same lot for every order so the total loss at SL = risk %
-   if(InpLotMode == LOTM_RISK)
+   if(g_riskLots)
      {
       double money = (InpMoneyRef == MREF_EQUITY) ? AccountInfoDouble(ACCOUNT_EQUITY) : AccountInfoDouble(ACCOUNT_BALANCE);
-      double riskMoney = money * InpRiskPercent / 100.0;
+      double riskMoney = money * g_riskPercent / 100.0;
       double lossPerLot = 0.0;
       bool allHaveSl = true;
       for(int i = 0; i < count; i++)
@@ -1390,6 +1442,8 @@ bool HandleUpdate(const long sig)
 //+------------------------------------------------------------------+
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
   {
+   if(g_lock == INVALID_HANDLE)
+      return;   // standby copy
    if(trans.type != TRADE_TRANSACTION_DEAL_ADD)
       return;
    if(!HistoryDealSelect(trans.deal))
@@ -1589,7 +1643,9 @@ void ProcessInbox()
          if(sig <= 0)
             Log("Command without signal id");
          else if(action == "OPEN")
-            ok = HandleOpen(sig);
+            ok = HandleOpen(sig, false);
+         else if(action == "OPEN_APP")   // OPEN + trade settings chosen in the app
+            ok = HandleOpen(sig, true);
          else if(action == "UPDATE")
             ok = HandleUpdate(sig);
          else
@@ -1612,6 +1668,17 @@ void ProcessInbox()
 //+------------------------------------------------------------------+
 //| EA events                                                        |
 //+------------------------------------------------------------------+
+// Only one copy of the EA may be active per terminal, or a signal could be traded twice.
+// The file is opened without sharing, so a second copy cannot open it.
+bool AcquireLock()
+  {
+   if(g_lock != INVALID_HANDLE)
+      return true;
+   g_lastLockTry = TimeLocal();
+   g_lock = FileOpen(LOCK_FILE, FILE_WRITE | FILE_BIN);
+   return g_lock != INVALID_HANDLE;
+  }
+
 int OnInit()
   {
    g_trade.SetExpertMagicNumber((ulong)InpMagic);
@@ -1623,6 +1690,11 @@ int OnInit()
    if(AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
       Print("TG2MT5 WARNING: this is not a hedging account - layers and per-TP orders will merge into one position.");
    EventSetMillisecondTimer((int)MathMax(100, InpTimerMs));
+   if(!AcquireLock())
+     {
+      Print("TG2MT5: another copy of this EA is already active in this terminal. This one stays on standby.");
+      return INIT_SUCCEEDED;
+     }
    WriteHeartbeat();
    Print("TG2MT5 Copier EA ", EA_VERSION, " started on account ", AccountInfoInteger(ACCOUNT_LOGIN),
          ". Reading commands from ", TerminalInfoString(TERMINAL_DATA_PATH), "\\MQL5\\Files\\", INBOX_DIR);
@@ -1632,6 +1704,11 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   if(g_lock != INVALID_HANDLE)
+     {
+      FileClose(g_lock);
+      g_lock = INVALID_HANDLE;
+     }
   }
 
 void OnTick()
@@ -1640,6 +1717,12 @@ void OnTick()
 
 void OnTimer()
   {
+   if(g_lock == INVALID_HANDLE)
+     {
+      if(TimeLocal() - g_lastLockTry < 2 || !AcquireLock())
+         return;   // standby: another copy is active
+      Print("TG2MT5: this copy of the EA is now the active one.");
+     }
    ProcessInbox();
    ManagePendingExpiry();
    if(InpUseTrailing)

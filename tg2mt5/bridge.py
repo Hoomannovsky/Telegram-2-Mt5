@@ -42,6 +42,7 @@ class EaStatus:
     online: bool
     age: float
     values: dict
+    updated: float = 0.0  # file time of the last heartbeat
 
     @property
     def trade_allowed(self) -> bool:
@@ -96,15 +97,15 @@ class TerminalBridge:
         now = now or time.time()
         try:
             values = parse_kv(path.read_bytes().decode("latin-1"))
-            mtime_age = now - path.stat().st_mtime
+            mtime = path.stat().st_mtime
         except OSError:
             return EaStatus(False, float("inf"), {})
         try:
             age = now - float(values.get("time", "0"))
         except ValueError:
             age = float("inf")
-        age = min(abs(age), mtime_age)  # tolerate a wrong PC time zone
-        return EaStatus(age < HEARTBEAT_TIMEOUT, age, values)
+        age = min(abs(age), now - mtime)  # tolerate a wrong PC time zone
+        return EaStatus(age < HEARTBEAT_TIMEOUT, age, values, mtime)
 
 
 _bridges: dict[str, TerminalBridge] = {}

@@ -124,3 +124,68 @@ def test_waiting_command_diagnostics(qapp, tmp_path, monkeypatch, status, expect
         assert "MetaTrader 5 (464206497)" in text  # name shows the account
     w._poll_terminals()
     assert w.log_view.toPlainText().count(expected) == 1  # reported once
+
+
+def test_trade_settings_panel(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("TG2MT5_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from tg2mt5.config import AppConfig, TerminalConfig, TradeSettings
+    from tg2mt5.telegram_service import TelegramService
+    from tg2mt5.ui import terminal_dialog
+    dirs = [tmp_path / n for n in ("Old", "New")]
+    for d in dirs:
+        (d / "MQL5").mkdir(parents=True)
+    old, new = map(str, dirs)
+    cfg = AppConfig(terminals=[TerminalConfig(old, "Old", channels=[-1]),
+                               TerminalConfig(new, "New", channels=[-1], trade=TradeSettings(), auto_attached=True)])
+    d = terminal_dialog.TerminalDialog(cfg, TelegramService(tmp_path / "s"))
+    rows = {t.data_dir: i for i, t in enumerate(d.terminals)}
+    d.term_list.setCurrentRow(rows[old])
+    assert not d.managed_box.isChecked() and not d.trade_fields.isEnabled()
+    d.term_list.setCurrentRow(rows[new])
+    d.layers.setValue(1)
+    d.lot.setValue(0.02)
+    assert d.trade_summary.text() == "Up to 3 orders per signal, 0.06 lots in total."
+
+    warnings = []
+    monkeypatch.setattr(terminal_dialog.QMessageBox, "warning", lambda *a: warnings.append(a[-1]))
+    for box in d.tp_boxes:
+        box.setChecked(False)
+    d._save()
+    assert "at least one take profit" in warnings[0] and cfg.terminal(new).trade.layers == 5
+    d.tp_boxes[0].setChecked(True)
+    d._save()
+    assert cfg.terminal(old).trade is None  # existing terminals keep their MT5 inputs
+    assert cfg.terminal(new).trade == TradeSettings(layers=1, lot=0.02, tps=[1]) and cfg.terminal(new).auto_attached
+
+
+def test_setup_button_runs_in_background(qapp, tmp_path, monkeypatch):
+    import asyncio
+    from qasync import QEventLoop
+    monkeypatch.setenv("TG2MT5_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from tg2mt5.config import AppConfig, TerminalConfig
+    from tg2mt5.mt5_setup import SetupResult
+    from tg2mt5.telegram_service import TelegramService
+    from tg2mt5.ui import terminal_dialog
+    (tmp_path / "T" / "MQL5").mkdir(parents=True)
+    cfg = AppConfig(terminals=[TerminalConfig(str(tmp_path / "T"), "T", channels=[-1])])
+    d = terminal_dialog.TerminalDialog(cfg, TelegramService(tmp_path / "s"))
+    shown = []
+    box = terminal_dialog.QMessageBox
+    monkeypatch.setattr(box, "question", lambda *a: box.Yes)
+    monkeypatch.setattr(box, "information", lambda *a: shown.append(a[-1]))
+    monkeypatch.setattr(terminal_dialog, "set_up", lambda t, a: SetupResult(True, "running", True))
+    loop = QEventLoop(qapp)
+    asyncio.set_event_loop(loop)
+
+    async def click():
+        d.install_btn.click()
+        await asyncio.sleep(0)
+        assert d._busy and not d.split.isEnabled()
+        while d._busy or not shown:
+            await asyncio.sleep(0.01)
+
+    with loop:
+        loop.run_until_complete(asyncio.wait_for(click(), 5))
+    assert shown == ["running"] and cfg.terminals[0].auto_attached and d.split.isEnabled()

@@ -4,6 +4,9 @@ Each command is a small text file of ``key=value`` lines (ASCII, CRLF). MQL5
 has no JSON parser, and key=value is trivial to read with FileReadString.
 
 OPEN keys:   sig, symbol, side, entry_lo, entry_hi, sl, tp1..tp5 (price or HOLD), order_type
+OPEN_APP:    OPEN plus the trade settings chosen in the app: set_layers, set_lot_mode (FIXED/RISK),
+             set_lot, set_risk, set_tps (e.g. 123), set_hold. It is a separate action so that an EA too
+             old to know these settings refuses the signal instead of trading its own lot size.
 UPDATE keys: sig, close_all, sl_hit, cancel_pending, close_pct, breakeven, new_sl, new_tp1..5, layer, tp_hit
 Common:      v, cmd (sortable id), ts (unix seconds), action, channel
 """
@@ -11,6 +14,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .config import TradeSettings
 from .models import HOLD, MAX_TP, SignalUpdate, TradeSignal, fmt_price
 
 PROTOCOL_VERSION = 1
@@ -35,6 +39,15 @@ def open_command(sig: int, s: TradeSignal, channel: str = "") -> dict:
     if channel:
         cmd["channel"] = ascii_text(channel)
     return cmd
+
+
+def with_trade_settings(cmd: dict, t: Optional[TradeSettings]) -> dict:
+    """Add a terminal's trade settings to an OPEN command (None: the EA uses its own inputs)."""
+    if t is None or cmd.get("action") != "OPEN":
+        return cmd
+    return {**cmd, "action": "OPEN_APP", "set_layers": t.layers, "set_lot_mode": t.lot_mode,
+            "set_lot": fmt_price(t.lot), "set_risk": fmt_price(t.risk_percent),
+            "set_tps": "".join(str(i) for i in sorted(t.tps)), "set_hold": int(t.hold_tp)}
 
 
 def update_command(sig: int, u: SignalUpdate, channel: str = "") -> dict:

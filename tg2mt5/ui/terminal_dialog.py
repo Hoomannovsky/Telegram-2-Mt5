@@ -1,16 +1,20 @@
 """Configure MetaTrader: pick MT5 terminals, install the EA, choose channels per terminal."""
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
+
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSplitter,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
+                               QSplitter, QVBoxLayout, QWidget)
 from qasync import asyncSlot
 
 from ..bridge import bridge_for
-from ..config import AppConfig, TerminalConfig
+from ..config import AppConfig, TerminalConfig, TradeSettings
+from ..mt5_setup import is_ready, set_up
 from ..telegram_service import TelegramService
-from ..terminals import Mt5Terminal, ea_state, find_terminals, install_ea, terminal_from_path
+from ..terminals import Mt5Terminal, ea_state, find_terminals, terminal_from_path
 
 
 class TerminalDialog(QDialog):
@@ -18,11 +22,15 @@ class TerminalDialog(QDialog):
         super().__init__(parent)
         self.config, self.tg = config, tg
         self.setWindowTitle("Configure MetaTrader 5")
-        self.resize(940, 600)
+        self.resize(980, 760)
         self.terminals: list[Mt5Terminal] = []
         # working copy of channel selections: data_dir -> set(chat ids)
         self.selection: dict[str, set[int]] = {t.data_dir: set(t.channels) for t in config.terminals}
         self.enabled: dict[str, bool] = {t.data_dir: t.enabled for t in config.terminals}
+        # trade settings; None = the EA inputs in MT5 (kept for terminals configured before this existed)
+        self.trade: dict[str, TradeSettings | None] = {
+            t.data_dir: replace(t.trade, tps=list(t.trade.tps)) if t.trade else None for t in config.terminals}
+        self._busy = False
         self.chats: list[tuple[int, str]] = [(int(k), v) for k, v in config.channel_titles.items()]
 
         # left: terminals
@@ -49,11 +57,12 @@ class TerminalDialog(QDialog):
         self.detail.setWordWrap(True)
         self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.ea_status = QLabel("")
-        self.install_btn = QPushButton("Install / update EA")
+        self.install_btn = QPushButton("Set up")
         self.install_btn.setObjectName("primary")
         self.install_btn.clicked.connect(self._install)
         self.enabled_box = QCheckBox("Copy signals to this terminal")
         self.enabled_box.toggled.connect(self._toggle_enabled)
+        trade_panel = self._build_trade_panel()
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("Filter channels...")
         self.filter.textChanged.connect(self._fill_chats)
@@ -77,17 +86,21 @@ class TerminalDialog(QDialog):
         rl.addWidget(self.filter)
         rl.addWidget(self.chat_list, 1)
         rl.addWidget(self.reload_btn)
+        rl.addWidget(trade_panel)
 
         split = QSplitter()
         split.addWidget(left)
         split.addWidget(right)
         split.setSizes([360, 580])
 
+        self.split = split
         save = QPushButton("Save")
         save.setObjectName("primary")
         save.clicked.connect(self._save)
+        self.save_btn = save
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
+        self.cancel_btn = cancel
         bottom = QHBoxLayout()
         hint = QLabel("Tip: one terminal can copy several channels, and each terminal can copy different ones.")
         hint.setObjectName("hint")
@@ -106,6 +119,117 @@ class TerminalDialog(QDialog):
             self._fill_chats()
 
     # ------------------------------------------------------------------
+    def _build_trade_panel(self) -> QWidget:
+        self.managed_box = QCheckBox("Set lots, layers and TPs here (instead of in MT5)")
+        self.layers = QSpinBox()
+        self.layers.setRange(1, 20)
+        self.layers.setToolTip("Entries per signal, spread over the signal's zone. 1 = a single entry.")
+        self.lot_mode = QComboBox()
+        self.lot_mode.addItem("Fixed lots per order", "FIXED")
+        self.lot_mode.addItem("Risk % per signal", "RISK")
+        self.lot = QDoubleSpinBox()
+        self.lot.setRange(0.01, 100)
+        self.lot.setDecimals(2)
+        self.lot.setSingleStep(0.01)
+        self.lot.setSuffix(" lots")
+        self.risk = QDoubleSpinBox()
+        self.risk.setRange(0.1, 100)
+        self.risk.setDecimals(1)
+        self.risk.setSingleStep(0.5)
+        self.risk.setSuffix(" %")
+        self.tp_boxes = [QCheckBox(f"TP{i}") for i in range(1, 6)]
+        self.hold_box = QCheckBox("Runner on \"Hold\"")
+        self.hold_box.setToolTip("Also open an order without TP when the signal says e.g. \"TP4: Hold\".")
+        self.trade_summary = QLabel("")
+        self.trade_summary.setObjectName("hint")
+        self.trade_summary.setWordWrap(True)
+
+        size = QHBoxLayout()
+        size.addWidget(self.lot_mode, 1)
+        size.addWidget(self.lot, 1)
+        size.addWidget(self.risk, 1)
+        tps = QHBoxLayout()
+        for box in (*self.tp_boxes, self.hold_box):
+            tps.addWidget(box)
+        tps.addStretch()
+        self.trade_fields = QWidget()
+        form = QFormLayout(self.trade_fields)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("Trade size", size)
+        form.addRow("Entry layers", self.layers)
+        form.addRow("Take profits", tps)
+
+        self.managed_box.toggled.connect(self._trade_changed)
+        self.lot_mode.currentIndexChanged.connect(self._trade_changed)
+        for spin in (self.layers, self.lot, self.risk):
+            spin.valueChanged.connect(self._trade_changed)
+        for box in (*self.tp_boxes, self.hold_box):
+            box.toggled.connect(self._trade_changed)
+
+        panel = QWidget()
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 0, 0, 0)
+        title = QLabel("Trade settings")
+        title.setObjectName("section")
+        for w in (title, self.managed_box, self.trade_fields, self.trade_summary):
+            lay.addWidget(w)
+        return panel
+
+    def _show_trade(self, data_dir: str) -> None:
+        settings = self.trade.setdefault(data_dir, TradeSettings())  # new terminals: managed by the app
+        v = settings or TradeSettings()
+        widgets = [self.managed_box, self.layers, self.lot_mode, self.lot, self.risk, *self.tp_boxes, self.hold_box]
+        for w in widgets:
+            w.blockSignals(True)
+        self.managed_box.setChecked(settings is not None)
+        self.layers.setValue(v.layers)
+        self.lot_mode.setCurrentIndex(max(0, self.lot_mode.findData(v.lot_mode)))
+        self.lot.setValue(v.lot)
+        self.risk.setValue(v.risk_percent)
+        for i, box in enumerate(self.tp_boxes, start=1):
+            box.setChecked(i in v.tps)
+        self.hold_box.setChecked(v.hold_tp)
+        for w in widgets:
+            w.blockSignals(False)
+        self._update_trade_hint(settings)
+
+    def _trade_changed(self, *_args) -> None:
+        t = self.current()
+        if not t:
+            return
+        settings = None
+        if self.managed_box.isChecked():
+            settings = TradeSettings(
+                layers=self.layers.value(), lot_mode=self.lot_mode.currentData(), lot=round(self.lot.value(), 2),
+                risk_percent=round(self.risk.value(), 1),
+                tps=[i for i, box in enumerate(self.tp_boxes, start=1) if box.isChecked()],
+                hold_tp=self.hold_box.isChecked())
+        self.trade[t.data_dir] = settings
+        self._update_trade_hint(settings)
+
+    def _update_trade_hint(self, settings: TradeSettings | None) -> None:
+        risk = self.lot_mode.currentData() == "RISK"
+        self.trade_fields.setEnabled(settings is not None)
+        self.lot.setVisible(not risk)
+        self.risk.setVisible(risk)
+        if settings is None:
+            text = "Using the EA inputs in MT5 (press F7 on the chart)."
+        elif not settings.tps:
+            text = "Tick at least one TP."
+        else:
+            text = settings.summary() + "."
+            if risk:
+                text += (" The broker's minimum lot applies to every order, so on a small account many orders can risk "
+                         "more than this. Fewer layers or TPs help.")
+        self.trade_summary.setText(text)
+
+    def _problem(self, data_dir: str) -> str:
+        """Why these settings cannot be saved ('' = fine)."""
+        s = self.trade.get(data_dir)
+        if self.selection.get(data_dir) and s is not None and not s.tps:
+            return "Tick at least one take profit (TP1 to TP5)."
+        return ""
+
     def current(self) -> Mt5Terminal | None:
         row = self.term_list.currentRow()
         return self.terminals[row] if 0 <= row < len(self.terminals) else None
@@ -176,6 +300,7 @@ class TerminalDialog(QDialog):
         self.enabled_box.blockSignals(True)
         self.enabled_box.setChecked(self.enabled.get(t.data_dir, True))
         self.enabled_box.blockSignals(False)
+        self._show_trade(t.data_dir)
         self._fill_chats()
 
     def _toggle_enabled(self, on: bool) -> None:
@@ -235,36 +360,81 @@ class TerminalDialog(QDialog):
             self.reload_btn.setText("Reload channels from Telegram")
         self._fill_chats()
 
-    def _install(self) -> None:
+    @asyncSlot()
+    async def _install(self) -> None:
         t = self.current()
-        if not t:
+        if not t or self._busy:
             return
-        self.install_btn.setEnabled(False)
-        self.install_btn.setText("Installing...")
-        self.repaint()
+        if not self.selection.get(t.data_dir):
+            QMessageBox.information(self, "Set up", "First tick the channel(s) this terminal should copy.")
+            return
+        if problem := self._problem(t.data_dir):
+            QMessageBox.warning(self, "Set up", problem)
+            return
+        if not is_ready(t):
+            answer = QMessageBox.question(
+                self, "Set up",
+                f"The app will now install the EA in {t.label}, close and reopen that MT5, and turn on Algo Trading. "
+                "New signals are then traded automatically on that account.\n\n"
+                "Open trades keep their SL and TP while MT5 restarts, but trailing stops and other EAs in it pause "
+                "for about a minute.\n\nContinue?")
+            if answer != QMessageBox.Yes:
+                return
+        self._persist([t.data_dir])
+        entry = self.config.terminal(t.data_dir)
+        self._set_busy(True)
         try:
-            ok, msg = install_ea(t)
+            result = await asyncio.to_thread(set_up, t, entry.auto_attached)
+            entry.auto_attached = result.attached or (entry.auto_attached and not result.ok)
+            self.config.save()
+        except Exception as e:
+            QMessageBox.warning(self, "Set up", f"Setup failed: {e}")
+            return
         finally:
-            self.install_btn.setEnabled(True)
-            self.install_btn.setText("Install / update EA")
-        (QMessageBox.information if ok else QMessageBox.warning)(self, "Install EA", msg)
-        self._show_terminal(self.term_list.currentRow())
+            self._set_busy(False)
+            self._show_terminal(self.term_list.currentRow())
+        (QMessageBox.information if result.ok else QMessageBox.warning)(self, "Set up", result.message)
 
-    def _save(self) -> None:
-        new_terms = []
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.split.setEnabled(not busy)
+        self.save_btn.setEnabled(not busy)
+        self.cancel_btn.setEnabled(not busy)
+        self.install_btn.setText("Setting up, please wait..." if busy else "Set up")
+
+    def reject(self) -> None:
+        if not self._busy:  # don't close the window halfway through a restart of MT5
+            super().reject()
+
+    def _persist(self, data_dirs: list[str]) -> None:
+        """Write the given terminals to the config; the others stay as they were."""
         by_dir = {t.data_dir: t for t in self.terminals}
-        for data_dir, chans in self.selection.items():
-            t = by_dir.get(data_dir)
-            old = self.config.terminal(data_dir)
-            if not chans and not old:
-                continue
-            new_terms.append(TerminalConfig(
+        for data_dir in data_dirs:
+            t, old = by_dir.get(data_dir), self.config.terminal(data_dir)
+            chans = self.selection.get(data_dir)
+            entry = TerminalConfig(
                 data_dir=data_dir,
                 name=((f"{t.name} ({t.login})" if t.login else t.name) if t else (old.name if old else data_dir)),
                 install_dir=(t.install_dir if t else (old.install_dir if old else "")),
-                channels=sorted(chans),
+                channels=sorted(chans or ()),
                 enabled=self.enabled.get(data_dir, True),
-            ))
-        self.config.terminals = [t for t in new_terms if t.channels]
+                trade=self.trade.get(data_dir, TradeSettings()),
+                auto_attached=old.auto_attached if old else False,
+            )
+            if old:
+                self.config.terminals[self.config.terminals.index(old)] = entry
+            else:
+                self.config.terminals.append(entry)
+        self.config.terminals = [t for t in self.config.terminals if t.channels]
         self.config.save()
+
+    def _save(self) -> None:
+        for data_dir in self.selection:
+            if problem := self._problem(data_dir):
+                for row, t in enumerate(self.terminals):
+                    if t.data_dir == data_dir:
+                        self.term_list.setCurrentRow(row)
+                QMessageBox.warning(self, "Trade settings", problem)
+                return
+        self._persist(list(self.selection))
         self.accept()

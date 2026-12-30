@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .bridge import TerminalBridge, bridge_for
-from .commands import diff_levels, open_command, update_command
+from .commands import diff_levels, open_command, update_command, with_trade_settings
 from .config import AppConfig, TerminalConfig
 from .models import IncomingMessage, ParseResult, SignalUpdate
 from .signal_parser import SignalParser
@@ -138,7 +138,7 @@ class Router:
         for t in targets:
             name = self._name_of(t)
             try:
-                self._bridges(t.data_dir).send(cmd)
+                self._bridges(t.data_dir).send(with_trade_settings(cmd, t.trade))
                 logs.append(LogEntry("info", f"     sent to {name}"))
             except OSError as e:
                 logs.append(LogEntry("error", f"     could not write command for {name}: {e}"))

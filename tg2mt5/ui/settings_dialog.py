@@ -105,8 +105,8 @@ class SettingsDialog(QDialog):
         gl.addRow(self.link_last)
         gl.addRow("… if that signal is newer than", self.last_age)
         gl.addRow(self.require)
-        note = QLabel("Lot size, layers, TP handling, breakeven offset, trailing etc. are set in the EA inputs "
-                      "inside MT5 (press F7 on the chart), so each terminal can trade differently.")
+        note = QLabel("Lot size, layers and TPs are set per terminal in Configure MetaTrader. Extras such as breakeven "
+                      "offset and trailing stop are in the EA inputs inside MT5 (press F7 on the chart).")
         note.setWordWrap(True)
         note.setObjectName("hint")
         gl.addRow(note)

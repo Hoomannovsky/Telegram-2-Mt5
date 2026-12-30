@@ -32,10 +32,12 @@ QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton#primary:disabled {{ background: {BORDER}; color: {MUTED}; }}
 QPushButton#link {{ background: transparent; border: none; color: {ACCENT}; padding: 2px 0; text-align: left; }}
 QPushButton#link:hover {{ color: {ACCENT_HOVER}; text-decoration: underline; }}
-QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QListWidget, QTableWidget {{
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox, QListWidget, QTableWidget {{
     background: {FIELD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 4px;
     selection-background-color: {ACCENT}; selection-color: #0b1a18; }}
 QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus {{ border-color: {ACCENT}; }}
+QComboBox QAbstractItemView {{ background: {FIELD}; border: 1px solid {BORDER}; }}
+QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled, QCheckBox:disabled, QLabel:disabled {{ color: {MUTED}; }}
 QListWidget::item {{ padding: 5px; }}
 QListWidget::item:selected {{ background: #23443f; color: {TEXT}; }}
 QHeaderView::section {{ background: {PANEL}; color: {MUTED}; border: none; border-bottom: 1px solid {BORDER}; padding: 6px; }}
@@ -45,6 +47,10 @@ QTabBar::tab {{ background: {BG}; border: 1px solid {BORDER}; padding: 7px 16px;
     border-top-left-radius: 6px; border-top-right-radius: 6px; color: {MUTED}; }}
 QTabBar::tab:selected {{ background: {PANEL}; color: {TEXT}; border-bottom-color: {PANEL}; }}
 QCheckBox::indicator, QListWidget::indicator {{ width: 16px; height: 16px; }}
+QCheckBox::indicator {{ background: {FIELD}; border: 2px solid {MUTED}; border-radius: 4px; }}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+QCheckBox::indicator:disabled {{ border-color: {BORDER}; }}
+QCheckBox::indicator:checked:disabled {{ background: {BORDER}; }}
 QScrollArea {{ border: none; background: {PANEL}; }}
 QWidget#scrollInner {{ background: {PANEL}; }}
 QScrollBar:vertical {{ background: {PANEL}; width: 10px; margin: 0; }}

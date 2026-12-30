@@ -26,25 +26,35 @@ Telegram channel ──> TG2MT5 Copier app ──(command files)──> TG2MT5_C
    (and your 2-step password if you have one). The app can then read every channel your account has joined.
 3. *(Builds without a built-in key only)* the sign-in screen also asks for an API ID/hash. See
    [Built-in Telegram app key](#built-in-telegram-app-key).
-4. **Configure MetaTrader** → pick a terminal → *Install / update EA* (copies and compiles the EA with that
-   terminal's MetaEditor) → tick the channels it should copy → *Save*.
-5. **In MT5**: open any chart → *Navigator → Expert Advisors → TG2MT5 → TG2MT5_Copier* → drag onto **one** chart.
-   Set inputs (below), and make sure **Algo Trading** is on. The app's table should show *EA online*.
-6. Use **Settings → Parser test** to paste messages from your channel and check how they're read.
+4. **Configure MetaTrader** → pick a terminal → tick the channels it should copy → choose trade size, layers and
+   TPs → **Set up**. The app installs the EA, closes and reopens that MT5 with the EA running, and turns on Algo
+   Trading. The app's table should then show *EA online*.
+5. Use **Settings → Parser test** to paste messages from your channel and check how they're read.
+
+**After restarting MT5 or the PC**, click **Start MetaTrader** in the app. MT5 does not remember the chart that the app
+opened. To avoid this, drag *Navigator → Expert Advisors → TG2MT5 → TG2MT5_Copier* onto a chart yourself once: MT5 does
+remember that one. If two copies of the EA end up in one terminal, only one trades and the other stays on standby.
+
+**Updating from an older version:** terminals you already configured keep using their lot, layer and TP inputs from MT5
+until you tick *Set lots, layers and TPs here*. Click **Set up** once per terminal to update the EA.
 
 Keep the app running while you want signals copied. MT5 must be running too.
 
-## Recommended EA inputs for a "zone + 5 layers" gold channel
+## Trade settings (per terminal, in the app)
 
-| Input | Value | Result |
-|---|---|---|
-| Entry layers per signal | 5 | 1 market order + 4 buy/sell limits spread across the zone |
-| Signal TP mode | One order per TP | each layer gets a TP1, TP2 and TP3 order |
-| TP1/TP2/TP3 open? | true, TP4 false | `TP4: Hold` is skipped (set *Open order for Hold TP* to keep a runner) |
-| Lots per TP1/2/3 order | 0.01 | 5 layers × 3 TPs = 15 orders, 0.15 lots in total |
-| Lot sizing mode | Risk % (alternative) | total loss at SL ≈ *Risk %* of equity, split over all orders |
-| Follow partial close / breakeven | true | "close 20% + BE" closes 20% of the volume (TP1 orders first) and moves the rest to entry + offset |
-| Delete unfilled layers on partial close / BE | true | pending layers are removed once the trade has moved |
+| Setting | Meaning |
+|---|---|
+| Trade size | *Fixed lots per order*, or *Risk % per signal* (total loss at SL, split over all orders) |
+| Entry layers | 1 = a single entry. 5 = 1 market order + 4 limits spread across the signal's zone |
+| Take profits | one order per ticked TP, for every layer |
+| Runner on "Hold" | also open an order without TP when the signal says `TP4: Hold` |
+
+Example: 5 layers × 3 TPs = up to 15 orders per signal. The window shows this total as you change the settings.
+The broker's minimum lot applies to every order, so on a small account many orders can risk more than the chosen %.
+
+Everything else (breakeven offset, trailing stop, fixed SL/TP for signals without them, symbol prefix…) is optional and
+stays in the EA inputs in MT5 (F7 on the chart). F7 inputs on a chart opened by the app are lost when MT5 closes, so
+drag the EA onto a chart yourself if you change them.
 
 The EA expects a **hedging** account. On netting accounts, layers merge into one position.
 

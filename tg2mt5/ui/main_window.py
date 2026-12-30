@@ -1,6 +1,7 @@
 """Main window: Telegram status, live signal log, terminal status table."""
 from __future__ import annotations
 
+import asyncio
 import html
 import time
 
@@ -12,7 +13,8 @@ from qasync import asyncSlot
 
 from ..bridge import bridge_for
 from ..config import APP_NAME, APP_VERSION, AppConfig
-from ..terminals import find_terminals
+from ..mt5_setup import set_up
+from ..terminals import find_terminals, terminal_from_path
 from ..models import IncomingMessage
 from ..router import LogEntry, Router
 from ..store import SignalStore
@@ -26,11 +28,11 @@ LEVEL_COLORS = {"info": style.TEXT, "signal": style.SIGNAL, "update": style.ACCE
                 "warn": style.WARN, "error": style.ERROR, "ok": style.OK, "muted": style.MUTED}
 
 HELP_TEXT = f"""<b>{APP_NAME} {APP_VERSION}</b><br><br>
-<b>1. Telegram</b>: sign in with your own account (API ID/hash from my.telegram.org/apps).<br>
-<b>2. Configure MetaTrader</b>: pick each MT5 terminal, click <i>Install / update EA</i>, and tick the
-channels that terminal should copy.<br>
-<b>3. In MT5</b>: open any chart, drag <i>Expert Advisors &gt; TG2MT5 &gt; TG2MT5_Copier</i> onto it
-(only ONE chart per terminal), set lots/layers/TP options in the Inputs tab, and switch on <i>Algo Trading</i>.<br>
+<b>1. Telegram</b>: sign in with your phone number.<br>
+<b>2. Configure MetaTrader</b>: pick an MT5 terminal, tick the channels it should copy, choose the
+trade size, layers and TPs, and click <i>Set up</i>. The app installs the EA, restarts that MT5 and turns on Algo Trading.<br>
+<b>3. After restarting MT5 or the PC</b>: click <i>Start MetaTrader</i>, because MT5 does not remember the chart the app
+opened. (To avoid this, drag <i>Expert Advisors &gt; TG2MT5 &gt; TG2MT5_Copier</i> onto a chart yourself once.)<br>
 <b>4.</b> Keep this app running. New signals and updates appear in the log, and the table shows whether each EA is online.<br><br>
 Use <i>Settings &gt; Parser test</i> to check how a message from your channel will be read.<br>
 Always test on a <b>demo account</b> first."""
@@ -82,11 +84,17 @@ class MainWindow(QMainWindow):
         configure = QPushButton("Configure MetaTrader")
         configure.setObjectName("primary")
         configure.clicked.connect(self._open_terminals)
+        self.configure_btn = configure
+        self.start_btn = QPushButton("Start MetaTrader")
+        self.start_btn.setToolTip("Start MT5 with the copier running, for every terminal where it is not running")
+        self.start_btn.clicked.connect(self._start_terminals)
+        self._starting = False
         help_btn = QPushButton("Help")
         help_btn.clicked.connect(lambda: QMessageBox.information(self, "Help", HELP_TEXT))
         buttons = QHBoxLayout()
         buttons.addStretch()
         buttons.addWidget(help_btn)
+        buttons.addWidget(self.start_btn)
         buttons.addWidget(configure)
 
         root = QWidget()
@@ -180,6 +188,42 @@ class MainWindow(QMainWindow):
                 titles = ", ".join(self.config.channel_title(c) for c in t.channels)
                 self.log("muted", f"{t.name}: copying {titles}")
 
+    def _stopped_terminals(self) -> list:
+        return [t for t in self.config.terminals if t.enabled and not bridge_for(t.data_dir).status().online]
+
+    @asyncSlot()
+    async def _start_terminals(self) -> None:
+        stopped = self._stopped_terminals()
+        if not stopped or self._starting:
+            return
+        names = "\n".join(f"  \u2022 {self.display_name(t)}" for t in stopped)
+        if QMessageBox.question(
+                self, "Start MetaTrader",
+                f"Start the copier in:\n{names}\n\nIf that MT5 is already open, it is closed and reopened, which "
+                "pauses its other EAs for about a minute. Algo Trading is turned on.") != QMessageBox.Yes:
+            return
+        self._starting = True
+        self.start_btn.setEnabled(False)
+        self.configure_btn.setEnabled(False)
+        try:
+            for t in stopped:
+                name = self.display_name(t)
+                self.log("muted", f"  [{name}] starting MetaTrader...")
+                term = terminal_from_path(t.data_dir)
+                if not term:
+                    self.log("error", f"  [{name}] this MT5 was not found any more. Open Configure MetaTrader.")
+                    continue
+                result = await asyncio.to_thread(set_up, term, t.auto_attached)
+                t.auto_attached = result.attached or (t.auto_attached and not result.ok)
+                self.config.save()
+                self.log("ok" if result.ok else "warn", f"  [{name}] " + " ".join(result.message.split()))
+        except Exception as e:
+            self.log("error", f"Could not start MetaTrader: {e}")
+        finally:
+            self._starting = False
+            self.configure_btn.setEnabled(True)
+            self._refresh_table()
+
     def _check_unassigned_eas(self) -> None:
         """The EA is running in a terminal that has no channels assigned: tell the user."""
         configured = {t.data_dir for t in self.config.terminals if t.channels}
@@ -214,6 +258,9 @@ class MainWindow(QMainWindow):
                 level = "ok" if ack.ok else "warn"
                 for line in ack.lines or ["(no details)"]:
                     self.log(level, f"  [{name}] {line}")
+                    if "Unknown action 'OPEN_APP'" in line:
+                        self.log("error", f"  [{name}] signal NOT traded: the EA is too old for the trade settings in "
+                                          "the app. Open Configure MetaTrader and click Set up.")
             self._check_waiting(t, bridge, name, now)
         self._refresh_table()
 
@@ -230,12 +277,12 @@ class MainWindow(QMainWindow):
         st = bridge.status(now)
         if not st.online:
             self.log("warn", f"  [{name}] {len(new)} command(s) waiting: the EA is not running in this terminal. "
-                             "Attach TG2MT5_Copier to a chart there, or untick this terminal's channels.")
+                             "Click Start MetaTrader, or untick this terminal's channels.")
         elif not st.trade_allowed:
             self.log("warn", f"  [{name}] {len(new)} command(s) waiting: Algo Trading is OFF in this terminal.")
         elif st.values.get("waiting") is None:
             self.log("warn", f"  [{name}] the EA is running but did not take the command. It is an old EA version: "
-                             "click Configure MetaTrader > Install / update EA, then re-attach it to the chart.")
+                             "open Configure MetaTrader and click Set up.")
         elif st.values.get("waiting", "0") == "0":
             self.log("error", f"  [{name}] the EA cannot see the command files. The EA reads "
                               f"{st.values.get('data_path', '?')}\\MQL5\\Files\\TG2MT5\\inbox, the app writes "
@@ -246,6 +293,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_table(self) -> None:
         terms = self.config.terminals
+        self.start_btn.setEnabled(not self._starting and bool(self._stopped_terminals()))
         self.table.setRowCount(max(1, len(terms)))
         if not terms:
             self.table.setSpan(0, 0, 1, 4)

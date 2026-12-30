@@ -39,6 +39,13 @@ sl=3638
 tp1=3654 … tp4=HOLD
 ```
 
+When a terminal's trade settings are managed in the app, the signal is sent as `action=OPEN_APP` with
+`set_layers`, `set_lot_mode` (FIXED/RISK), `set_lot`, `set_risk`, `set_tps` (e.g. `123`) and `set_hold`. It is a separate
+action so that an older EA refuses the signal instead of trading its own lot size.
+
+`mt5_setup.py` starts MT5 with `/config:<file>` (`[StartUp]` opens a chart with the EA). That chart is not saved by MT5,
+hence the *Start MetaTrader* button. `ea.lock` is held open by the active EA, so a second copy stays on standby.
+
 Every order carries the comment `TGC|<sig>|<tp index>|<layer>` plus a terminal global variable keyed by
 ticket (for brokers that rewrite comments). That's how updates find the right trades, even after a restart.
 

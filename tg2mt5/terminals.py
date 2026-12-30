@@ -168,7 +168,7 @@ def install_ea(term: Mt5Terminal, source: Optional[Path] = None, compile_timeout
     editor = Path(term.install_dir) / "metaeditor64.exe" if term.install_dir else None
     if not editor or not editor.exists() or sys.platform != "win32":
         return True, (f"EA copied to {mq5}. Open it in MetaEditor and press F7 (Compile), "
-                      "then attach it to one chart.")
+                      "then click Set up again.")
     log = mq5.with_suffix(".log")
     started = time.time()
     cmd = f'"{editor}" /compile:"{mq5}" /log:"{log}"'
@@ -178,7 +178,6 @@ def install_ea(term: Mt5Terminal, source: Optional[Path] = None, compile_timeout
         return False, f"EA copied but compiling failed to run: {e}"
     log_text = read_text_any(log) if log.exists() else ""
     if ex5.exists() and ex5.stat().st_mtime >= started - 2:
-        return True, (f"EA installed and compiled in {term.name}.\n\nIn THIS terminal: Navigator > Expert Advisors > "
-                      "TG2MT5 > TG2MT5_Copier, drag it onto ONE chart and enable Algo Trading.")
+        return True, f"EA installed and compiled in {term.name}."
     tail = "\n".join(line for line in log_text.splitlines() if "error" in line.lower())[-1500:]
     return False, "EA copied but did not compile.\n" + (tail or log_text[-1500:] or "No compiler log found.")

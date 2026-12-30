@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 APP_NAME = "TG2MT5 Copier"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 DATA_DIR_NAME = "TG2MT5"
 
 
@@ -87,12 +87,42 @@ class Keywords:
 
 
 @dataclass
+class TradeSettings:
+    """How much to trade per signal; sent to the EA with every new signal."""
+
+    layers: int = 5
+    lot_mode: str = "FIXED"  # FIXED: `lot` per order. RISK: `risk_percent` of equity per signal
+    lot: float = 0.01
+    risk_percent: float = 1.0
+    tps: list[int] = field(default_factory=lambda: [1, 2, 3])
+    hold_tp: bool = False    # keep a runner without TP when the signal says "TP4: Hold"
+
+    def summary(self) -> str:
+        per_layer = len(self.tps) + (1 if self.hold_tp else 0)
+        orders = self.layers * per_layer
+        size = (f"{self.risk_percent:g}% risk in total" if self.lot_mode == "RISK"
+                else f"{orders * self.lot:.2f} lots in total")
+        return f"Up to {orders} order{'s' if orders != 1 else ''} per signal, {size}"
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "TradeSettings":
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+
+@dataclass
 class TerminalConfig:
     data_dir: str
     name: str = ""
     install_dir: str = ""
     channels: list[int] = field(default_factory=list)
     enabled: bool = True
+    trade: Optional[TradeSettings] = None  # None = use the EA inputs set in MT5 (F7)
+    auto_attached: bool = False            # the app started the EA (MT5 won't restore it by itself)
+
+    def __post_init__(self):
+        if isinstance(self.trade, dict):
+            self.trade = TradeSettings.from_dict(self.trade)
 
 
 @dataclass
